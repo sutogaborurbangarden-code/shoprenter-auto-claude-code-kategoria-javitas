@@ -13,12 +13,10 @@
  *   - új szett létrehozása, képek, leírás generálása/másolása  (python szett_sync.py --live)
  *   - a "kat: ..." kategória-hozzárendelés karbantartása
  *
- * Telepítés: a Sheetben Bővítmények -> Apps Script, ezt a fájlt bemásolni, majd
- *   Projektbeállítások -> Szkripttulajdonságok:
- *     SR_PASS_babylon, SR_PASS_gomoa, SR_PASS_urbangarden   (ShopRenter API jelszó; amelyik hiányzik, az a shop kimarad)
- *     SR_USER_<shop>   (nem kötelező, alapértelmezés: admin)
- *     SITE_<shop>      (a webshop címe, pl. https://www.pelda.hu – a kosár-script ellenőrzéséhez)
- *   Futtatható függvények: ellenorzes, szinkronProba, szinkronEles, utemezesBe, utemezesKi
+ * Telepítés: a Sheetben Bővítmények -> Apps Script, ezt a fájlt bemásolni, menteni, a Sheetet újratölteni.
+ * Ezután a Sheet "Szett szinkron" menüjéből megy minden: Beállítás (jelszavak, webshop-címek),
+ * Ellenőrzés, Próbafutás, Éles futás, Ütemezés be/ki.
+ * A beállítások a szkripttulajdonságokba kerülnek (SR_PASS_<shop>, SR_USER_<shop>, SITE_<shop>).
  */
 
 var SHOPS = {
@@ -53,6 +51,63 @@ var LIVE_ = false;
 var T0_ = 0;
 var lastCall_ = 0;
 
+// ───────────────────────── menü ─────────────────────────
+
+var LOG_ = [];
+
+function log_(s) { LOG_.push(String(s)); console.log(s); }
+
+function onOpen() {
+  SpreadsheetApp.getUi().createMenu('Szett szinkron')
+    .addItem('1. Beállítás (jelszavak, webshop-címek)', 'menuBeallitas')
+    .addItem('2. Ellenőrzés', 'menuEllenorzes')
+    .addItem('3. Próbafutás (semmit nem ír)', 'menuProba')
+    .addItem('4. Éles futás most', 'menuEles')
+    .addSeparator()
+    .addItem('Ütemezés BE (15 percenként)', 'menuUtemezesBe')
+    .addItem('Ütemezés KI', 'menuUtemezesKi')
+    .addToUi();
+}
+
+function showLog_(title, fn) {
+  LOG_ = [];
+  try { fn(); } catch (e) { log_('HIBA: ' + (e.message || e)); }
+  var esc = LOG_.join('\n').replace(/&/g, '&amp;').replace(/</g, '&lt;');
+  SpreadsheetApp.getUi().showModalDialog(
+    HtmlService.createHtmlOutput('<pre style="font:12px monospace;white-space:pre-wrap">' + esc + '</pre>').setWidth(900).setHeight(550), title);
+}
+
+function menuEllenorzes() { showLog_('Ellenőrzés', ellenorzes); }
+function menuProba() { showLog_('Próbafutás', szinkronProba); }
+function menuEles() { showLog_('Éles futás', szinkronEles); }
+function menuUtemezesBe() { showLog_('Ütemezés', utemezesBe); }
+function menuUtemezesKi() { showLog_('Ütemezés', utemezesKi); }
+
+/** Jelszavak és webshop-címek bekérése; üresen hagyott mező nem változik. */
+function menuBeallitas() {
+  var ui = SpreadsheetApp.getUi(), pr = props_();
+  for (var i = 0; i < SHOP_ORDER.length; i++) {
+    var shop = SHOP_ORDER[i];
+    var has = !!pr.getProperty('SR_PASS_' + shop);
+    var a = ui.prompt(shop + ' – ShopRenter API jelszó',
+      (has ? 'Már van beállítva; üresen hagyva marad.' : 'Nincs beállítva; üresen hagyva ez a shop kimarad a szinkronból.'), ui.ButtonSet.OK_CANCEL);
+    if (a.getSelectedButton() !== ui.Button.OK) return;
+    if (a.getResponseText().trim()) pr.setProperty('SR_PASS_' + shop, a.getResponseText().trim());
+    if (!pr.getProperty('SR_PASS_' + shop)) continue;
+    var site = pr.getProperty('SITE_' + shop) || '';
+    var b = ui.prompt(shop + ' – a webshop címe',
+      'Pl. https://www.pelda.hu' + (site ? '\nJelenleg: ' + site + ' (üresen hagyva marad)' : ''), ui.ButtonSet.OK_CANCEL);
+    if (b.getSelectedButton() !== ui.Button.OK) return;
+    var v = b.getResponseText().trim();
+    if (v) {
+      if (!/^https?:\/\//i.test(v)) v = 'https://' + v;
+      pr.setProperty('SITE_' + shop, v);
+      pr.deleteProperty('JS_TS_' + shop);
+    }
+  }
+  ui.alert('Beállítások elmentve. Következő lépés: Szett szinkron -> 2. Ellenőrzés');
+}
+
 // ───────────────────────── belépési pontok ─────────────────────────
 
 function szinkronEles() { run_(true); }
@@ -62,14 +117,14 @@ function szinkronProba() { run_(false); }
 function utemezesBe() {
   utemezesKi();
   ScriptApp.newTrigger('szinkronEles').timeBased().everyMinutes(15).create();
-  console.log('Ütemezés bekapcsolva: szinkronEles 15 percenként.');
+  log_('Ütemezés bekapcsolva: szinkronEles 15 percenként.');
 }
 
 function utemezesKi() {
   ScriptApp.getProjectTriggers().forEach(function (t) {
     if (t.getHandlerFunction() === 'szinkronEles') ScriptApp.deleteTrigger(t);
   });
-  console.log('Ütemezés kikapcsolva.');
+  log_('Ütemezés kikapcsolva.');
 }
 
 /** Környezet-ellenőrzés: munkalapok, jelszavak, API elérés, kosár-script. A shopba nem ír. */
@@ -77,7 +132,7 @@ function ellenorzes() {
   var ok = true;
   function line(label, good, detail) {
     ok = ok && good;
-    console.log('  [' + (good ? 'OK ' : 'HIBA') + '] ' + label + (detail ? ' – ' + detail : ''));
+    log_('  [' + (good ? 'OK ' : 'HIBA') + '] ' + label + (detail ? ' – ' + detail : ''));
   }
   var ss = SpreadsheetApp.getActiveSpreadsheet();
   [[WS_SETS, SETS_HEADER], [WS_STATE, STATE_HEADER]].forEach(function (p) {
@@ -86,7 +141,7 @@ function ellenorzes() {
     line('munkalap: ' + p[0], good, sh ? (good ? (sh.getLastRow() - 1) + ' sor' : 'a fejléc nem a várt') : 'nincs ilyen munkalap');
   });
   SHOP_ORDER.forEach(function (shop) {
-    if (!auth_(shop)) { console.log('  [ -- ] shop: ' + shop + ' – nincs SR_PASS_' + shop + ', ez a shop kimarad'); return; }
+    if (!auth_(shop)) { log_('  [ -- ] shop: ' + shop + ' – nincs SR_PASS_' + shop + ', ez a shop kimarad'); return; }
     try {
       var r = UrlFetchApp.fetch(url_(shop, 'products', { limit: 1 }), opts_(shop, 'GET'));
       line('shop API: ' + shop, r.getResponseCode() === 200, 'HTTP ' + r.getResponseCode());
@@ -96,7 +151,7 @@ function ellenorzes() {
     var js = detectJs_(shop, true);
     line('kosár-script: ' + shop, js === true, js === null ? 'nem ellenőrizhető – állítsd be: SITE_' + shop : (js ? '' : 'a szett_kosar.js nincs a kezdőoldalon'));
   });
-  console.log('Eredmény: ' + (ok ? 'minden rendben' : 'van hiba – lásd fent'));
+  log_('Eredmény: ' + (ok ? 'minden rendben' : 'van hiba – lásd fent'));
   return ok;
 }
 
@@ -138,7 +193,7 @@ function throttle_() {
 function api_(shop, method, path, payload, params) {
   var url = url_(shop, path, params);
   if (method !== 'GET' && !LIVE_) {
-    console.log('      [PRÓBA] ' + method + ' ' + url.replace(SHOPS[shop].base, '') + ' ' + (payload ? JSON.stringify(payload).slice(0, 150) : ''));
+    log_('      [PRÓBA] ' + method + ' ' + url.replace(SHOPS[shop].base, '') + ' ' + (payload ? JSON.stringify(payload).slice(0, 150) : ''));
     return null;
   }
   var waits = [5, 10, 20, 40, null];
@@ -147,7 +202,7 @@ function api_(shop, method, path, payload, params) {
     var r = UrlFetchApp.fetch(url, opts_(shop, method, payload));
     if (r.getResponseCode() !== 429) return r;
     if (waits[i] === null) break;
-    console.log('      429 rate limit – várakozás ' + waits[i] + ' mp');
+    log_('      429 rate limit – várakozás ' + waits[i] + ' mp');
     Utilities.sleep(waits[i] * 1000);
   }
   throw new Error('API 429 tartósan: ' + method + ' ' + url);
@@ -223,7 +278,7 @@ function loadShop_(shop, skus) {
   });
   ctx.stockStatusId = stockStatusId_(shop);
   ctx.js = detectJs_(shop, false);
-  console.log('[' + shop + '] ' + skus.length + ' termék lekérve, ' + nSp + ' általános akciós ár, '
+  log_('[' + shop + '] ' + skus.length + ' termék lekérve, ' + nSp + ' általános akciós ár, '
     + Math.round((Date.now() - t) / 1000) + ' mp'
     + (ctx.stockStatusId ? '' : '  (nincs egyedi készletstátusz)')
     + (ctx.js === true ? '' : ctx.js === false ? '  !! a kosár-script NINCS a shopban – a szettek letiltva maradnak'
@@ -247,9 +302,9 @@ function detectJs_(shop, force) {
         pr.setProperty('JS_TS_' + shop, String(now));
         return has;
       }
-      console.log('[' + shop + '] kezdőoldal HTTP ' + r.getResponseCode());
+      log_('[' + shop + '] kezdőoldal HTTP ' + r.getResponseCode());
     } catch (e) {
-      console.log('[' + shop + '] kezdőoldal ellenőrzés hiba: ' + e);
+      log_('[' + shop + '] kezdőoldal ellenőrzés hiba: ' + e);
     }
   }
   // átmeneti hiba vagy hiányzó SITE_: az utolsó ismert érték marad, hogy egy kimaradás ne tiltsa le a szetteket
@@ -271,7 +326,7 @@ function stockStatusId_(shop) {
       }
     }
   } catch (e) {
-    console.log('[' + shop + '] készletstátusz lekérés hiba: ' + e);
+    log_('[' + shop + '] készletstátusz lekérés hiba: ' + e);
     return cached || null;
   }
   pr.setProperty('STOCKSTATUS_' + shop, id);
@@ -415,7 +470,7 @@ function processInShop_(ctx, row, compsSpec, st) {
     ? ' | akció ' + specialSum.toFixed(2) + ' (' + (dateTo.indexOf('0000') === 0 ? 'nyílt' : dateTo.slice(0, 10) + '-ig') + ')' : '');
   st[ST_STOCK] = String(stock);
   st[ST_CSTOCK] = comps.map(function (c) { return c.sku + '=' + c.stock.toFixed(0); }).join('; ');
-  console.log('  [' + shop + '] ár ' + price.toFixed(2) + (specialSum !== null ? ' (akció ' + specialSum.toFixed(2) + ')' : '')
+  log_('  [' + shop + '] ár ' + price.toFixed(2) + (specialSum !== null ? ' (akció ' + specialSum.toFixed(2) + ')' : '')
     + ' | készlet ' + stock + ' | ' + comps.map(function (c) { return c.sku + 'x' + c.qty; }).join(', '));
 
   var product = ctx.products[setSku];
@@ -434,7 +489,7 @@ function processInShop_(ctx, row, compsSpec, st) {
   if (product.subtractStock !== '0') { put.subtractStock = '0'; changed = true; }
   if (ctx.stockStatusId && hrefId_(product.noStockStatus) !== ctx.stockStatusId) { put.noStockStatus = { id: ctx.stockStatusId }; changed = true; }
   if (changed) {
-    console.log('  [' + shop + '] frissítés: ' + JSON.stringify(put));
+    log_('  [' + shop + '] frissítés: ' + JSON.stringify(put));
     var r = api_(shop, 'PUT', 'products/' + product.id, put);
     if (r !== null && !ok_(r)) throw new Error('products PUT ' + r.getResponseCode() + ': ' + r.getContentText().slice(0, 200));
   }
@@ -442,11 +497,11 @@ function processInShop_(ctx, row, compsSpec, st) {
   // a szett saját akciós ára
   var plan = planSetSpecial_(ctx.specials[product.id] || [], specialSum, dateTo, today);
   plan[0].forEach(function (sp) {
-    console.log('  [' + shop + '] szett akció törlése (' + num_(sp.price).toFixed(2) + ')');
+    log_('  [' + shop + '] szett akció törlése (' + num_(sp.price).toFixed(2) + ')');
     api_(shop, 'DELETE', sp.href);
   });
   if (plan[1]) {
-    console.log('  [' + shop + '] szett akció felvitele: ' + plan[1].price + ' -> ' + plan[1].dateTo);
+    log_('  [' + shop + '] szett akció felvitele: ' + plan[1].price + ' -> ' + plan[1].dateTo);
     var payload = JSON.parse(JSON.stringify(plan[1]));
     payload.product = { id: product.id };
     var rs = api_(shop, 'POST', 'productSpecials', payload);
@@ -465,7 +520,7 @@ function processInShop_(ctx, row, compsSpec, st) {
       st[ST_DESC] = 'igen (meglévő)';
       if (!st[ST_NAME]) st[ST_NAME] = d.name || '';
       descDone = true;
-      console.log('  [' + shop + '] kész leírás van a shopban – állapot helyreállítva');
+      log_('  [' + shop + '] kész leírás van a shopban – állapot helyreállítva');
     }
   }
   if (st[ST_BLOCK] !== bd) {
@@ -473,7 +528,7 @@ function processInShop_(ctx, row, compsSpec, st) {
     if (d) {
       var eb = ensureHiddenBlock_(unesc_(d.description), comps);
       if (eb[1]) {
-        console.log('  [' + shop + '] rejtett alkotó-blokk frissítése');
+        log_('  [' + shop + '] rejtett alkotó-blokk frissítése');
         api_(shop, 'PUT', d.href, { description: eb[0] });
       }
       if (LIVE_ || !eb[1]) st[ST_BLOCK] = bd;
@@ -490,7 +545,7 @@ function processInShop_(ctx, row, compsSpec, st) {
   } else {
     var want = (active && descDone && compsOk && ctx.js) ? '1' : '0';
     if (product.status !== want) {
-      console.log('  [' + shop + '] státusz -> ' + want);
+      log_('  [' + shop + '] státusz -> ' + want);
       var rp = api_(shop, 'PUT', 'products/' + product.id, { status: want });
       if (rp !== null && ok_(rp)) product.status = want;
     }
@@ -530,8 +585,8 @@ function checkOrders_(shop) {
     page--;
   }
   pr.setProperty('ORDER_LAST_' + shop, String(newest));
-  if (hits.length) console.log('!!! [' + shop + '] SZETT SKU RENDELÉSBEN (' + hits.length + ' db) – KÉZI BEAVATKOZÁS KELL');
-  else console.log('[' + shop + '] rendelés-őrszem: rendben (utolsó rendelés ' + newest + ')');
+  if (hits.length) log_('!!! [' + shop + '] SZETT SKU RENDELÉSBEN (' + hits.length + ' db) – KÉZI BEAVATKOZÁS KELL');
+  else log_('[' + shop + '] rendelés-őrszem: rendben (utolsó rendelés ' + newest + ')');
   return hits;
 }
 
@@ -548,7 +603,7 @@ function reportHits_(ss, hits) {
       hits.map(function (h) { return h[1] + ' | rendelés ' + h[2] + ' | ' + h[3] + ' | ' + h[4]; }).join('\n')
       + '\n\nRészletek a Sheet "' + WS_ALERT + '" munkalapján.');
   } catch (e) {
-    console.log('riasztó e-mail hiba: ' + e);
+    log_('riasztó e-mail hiba: ' + e);
   }
 }
 
@@ -573,7 +628,7 @@ function listedShops_(row) {
 
 function run_(live) {
   var lock = LockService.getScriptLock();
-  if (!lock.tryLock(1000)) { console.log('Másik szinkron fut még – ez a futás kimarad.'); return; }
+  if (!lock.tryLock(1000)) { log_('Másik szinkron fut még – ez a futás kimarad.'); return; }
   try {
     runLocked_(live);
   } finally {
@@ -583,7 +638,7 @@ function run_(live) {
 
 function runLocked_(live) {
   LIVE_ = live; T0_ = Date.now();
-  console.log('Mód: ' + (LIVE_ ? 'ÉLES' : 'PRÓBA (a shopba és a Sheetbe semmi nem íródik)') + '  |  ' + now_());
+  log_('Mód: ' + (LIVE_ ? 'ÉLES' : 'PRÓBA (a shopba és a Sheetbe semmi nem íródik)') + '  |  ' + now_());
   var ss = SpreadsheetApp.getActiveSpreadsheet();
   var ws = ss.getSheetByName(WS_SETS), wst = ss.getSheetByName(WS_STATE);
   if (!ws || !wst) throw new Error('hiányzik a "' + WS_SETS + '" vagy a "' + WS_STATE + '" munkalap');
@@ -608,7 +663,7 @@ function runLocked_(live) {
     } catch (e) { item.error = e.message; }
     sets.push(item);
   }
-  if (!sets.length) { console.log('Nincs feldolgozandó szett.'); return; }
+  if (!sets.length) { log_('Nincs feldolgozandó szett.'); return; }
 
   // shoponként a szükséges cikkszámok (alkotók + a szett maga)
   var need = {};
@@ -630,7 +685,7 @@ function runLocked_(live) {
       ctxs[shop] = loadShop_(shop, Object.keys(need[shop]));
     } catch (e) {
       shopErrors[shop] = 'a shop adatai nem tölthetők be: ' + String(e.message || e).slice(0, 120);
-      console.log('[' + shop + '] HIBA: ' + e);
+      log_('[' + shop + '] HIBA: ' + e);
     }
   });
 
@@ -638,7 +693,7 @@ function runLocked_(live) {
   sets.forEach(function (s) {
     var r = s.row, setSku = r[S_SKU], statuses = [], warns = [];
     if (Date.now() - T0_ > TIME_BUDGET_MS) { skipped++; return; }
-    console.log('\n' + setSku + '  |  ' + r[S_NAME] + '  |  sor ' + s.idx);
+    log_('\n' + setSku + '  |  ' + r[S_NAME] + '  |  sor ' + s.idx);
     try {
       if (s.error) throw new Error(s.error);
       var ls = listedShops_(r);
@@ -663,7 +718,7 @@ function runLocked_(live) {
           hadError = true;
           w = ['HIBA: ' + String(e.message || e).slice(0, 160)];
           st[ST_STATUS] = 'HIBA';
-          console.log('  [' + shop + '] HIBA: ' + e);
+          log_('  [' + shop + '] HIBA: ' + e);
         }
         st[ST_SYNC] = now_(); st[ST_WARN] = w.join(' | ');
         statuses.push(shop + ': ' + st[ST_STATUS]);
@@ -672,14 +727,14 @@ function runLocked_(live) {
     } catch (e) {
       hadError = true;
       statuses = ['HIBA']; warns = [String(e.message || e).slice(0, 200)];
-      console.log('  HIBA: ' + e);
+      log_('  HIBA: ' + e);
     }
-    if (warns.length) console.log('  FIGYELMEZTETÉS: ' + warns.join(' | '));
+    if (warns.length) log_('  FIGYELMEZTETÉS: ' + warns.join(' | '));
     var all = SHOP_ORDER.filter(function (shop) { return state[setSku + '|' + shop] && state[setSku + '|' + shop][ST_STATUS]; })
       .map(function (shop) { return shop + ': ' + state[setSku + '|' + shop][ST_STATUS]; });
     mainUpdates.push({ idx: s.idx, values: [(all.length ? all : statuses).join('; '), now_(), warns.join(' | ').slice(0, 1500)] });
   });
-  if (skipped) console.log('\nIDŐKORLÁT: ' + skipped + ' szett kimaradt ebből a futásból.');
+  if (skipped) log_('\nIDŐKORLÁT: ' + skipped + ' szett kimaradt ebből a futásból.');
 
   if (LIVE_) {
     mainUpdates.forEach(function (u) {
@@ -692,9 +747,9 @@ function runLocked_(live) {
       wst.getRange(2, 1, keys.length, STATE_HEADER.length).setNumberFormat('@')
         .setValues(keys.map(function (k) { return state[k].map(String); }));
     }
-    console.log('\nSheet frissítve (szettek + szett_allapot).');
+    log_('\nSheet frissítve (szettek + szett_allapot).');
   } else {
-    console.log('\n[PRÓBA] A Sheet nem lett frissítve.');
+    log_('\n[PRÓBA] A Sheet nem lett frissítve.');
   }
 
   // rendelés-őrszem (csak éles módban: a vízjelet lépteti)
@@ -703,9 +758,9 @@ function runLocked_(live) {
     SHOP_ORDER.forEach(function (shop) {
       if (!ctxs[shop] || Date.now() - T0_ > TIME_BUDGET_MS) return;
       try { hits = hits.concat(checkOrders_(shop)); }
-      catch (e) { console.log('[' + shop + '] rendelés-őrszem hiba: ' + e); }
+      catch (e) { log_('[' + shop + '] rendelés-őrszem hiba: ' + e); }
     });
     if (hits.length) reportHits_(ss, hits);
   }
-  console.log('\nKész ' + Math.round((Date.now() - T0_) / 1000) + ' mp alatt.' + (hadError ? '  (volt hiba)' : ''));
+  log_('\nKész ' + Math.round((Date.now() - T0_) / 1000) + ' mp alatt.' + (hadError ? '  (volt hiba)' : ''));
 }
