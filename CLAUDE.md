@@ -54,6 +54,18 @@ munkamenet megszakadt): 61 termék kategóriáinak szinkronizálása (76
 hozzáadás, 11 törlés, 22 gyűjtő), 2 termék leválasztása rossz szülőről
 (HED0118 ← GYUJTO0240, GRO2251 ← GYUJTO0226), majd ellenőrzés.
 
+## Szett-szinkron Apps Script változata (2026-12-08)
+
+`apps-script/szett_sync.gs`: a `C:\shoprenter-auto\szettek\szett_sync.py`
+ütemezett részének (`--live --no-desc --check-orders`) Google Apps Script
+megfelelője, hogy ne kelljen hozzá gépet járatni. A Sheethez kötött
+scriptként fut, 15 percenként. Létrehozás, leírás, képek és a `kat:`
+kategória-karbantartás a Python scriptben marad. Csak szimulált API-val
+tesztelve; élesítés előtt `ellenorzes` és `szinkronProba` kell, és a
+Windows Feladatütemezőben a régi feladatot le kell tiltani (egyszerre csak
+az egyik fusson). GitHub Actions elvetve: 15 percenként nem fér az
+ingyenes keretbe.
+
 ## Nyitott kérdések / következő lépések
 
 - [ ] A kategóriafa-tervezésről és kulcsszókutatásról folytatott korábbi
